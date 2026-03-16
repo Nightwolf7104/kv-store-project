@@ -1,66 +1,82 @@
-# Simple persistent key-value store without using Python dict/map
-# Supports: SET <key> <value>, GET <key>, EXIT
-# Data is stored in append-only file: data.db
+"""Simple persistent key-value store using append-only storage.
+
+Supported commands:
+- SET <key> <value>
+- GET <key>
+- EXIT
+
+Data is persisted in an append-only file named data.db.
+The in-memory index is implemented using a list, not a dict/map.
+"""
+
+import os
 
 DB_FILE = "data.db"
 
 
 class KVStore:
+    """A simple persistent key-value store with a custom list-based index."""
+
     def __init__(self):
-        # Store entries as a list of [key, value]
+        """Initialize the store and rebuild state from disk."""
         self.entries = []
         self.load_from_disk()
 
     def find_key_index(self, key):
-        # Linear search through our custom in-memory index
+        """Return the index of a key in the in-memory list, or -1 if not found."""
         for i in range(len(self.entries)):
             if self.entries[i][0] == key:
                 return i
         return -1
 
-    def set_value(self, key, value):
-        # Update in-memory index
+    def upsert_entry(self, key, value):
+        """Insert a new key-value pair or update the existing one."""
         index = self.find_key_index(key)
         if index == -1:
             self.entries.append([key, value])
         else:
             self.entries[index][1] = value
 
-        # Append to disk immediately
-        with open(DB_FILE, "a") as f:
-            f.write(f"SET {key} {value}\n")
-            f.flush()
+    def set_value(self, key, value):
+        """Store a key-value pair in memory and append the operation to disk."""
+        self.upsert_entry(key, value)
+
+        with open(DB_FILE, "a", encoding="utf-8") as file:
+            file.write(f"SET {key} {value}\n")
+            file.flush()
+            os.fsync(file.fileno())
 
     def get_value(self, key):
+        """Return the value for a key, or an empty string if the key does not exist."""
         index = self.find_key_index(key)
         if index == -1:
             return ""
         return self.entries[index][1]
 
     def load_from_disk(self):
+        """Replay the append-only log file to rebuild the in-memory index."""
         try:
-            with open(DB_FILE, "r") as f:
-                for line in f:
-                    line = line.strip()
+            with open(DB_FILE, "r", encoding="utf-8") as file:
+                for raw_line in file:
+                    line = raw_line.strip()
                     if not line:
                         continue
 
                     parts = line.split(" ", 2)
-                    if len(parts) == 3 and parts[0] == "SET":
-                        key = parts[1]
-                        value = parts[2]
+                    if len(parts) != 3 or parts[0] != "SET":
+                        continue
 
-                        index = self.find_key_index(key)
-                        if index == -1:
-                            self.entries.append([key, value])
-                        else:
-                            self.entries[index][1] = value
+                    key = parts[1]
+                    value = parts[2]
+                    self.upsert_entry(key, value)
         except FileNotFoundError:
-            # First run: data.db does not exist yet
+            pass
+        except OSError:
             pass
 
 
 def main():
+    """Run the command-line interface for the key-value store."""
     store = KVStore()
 
     while True:
@@ -69,7 +85,7 @@ def main():
         except EOFError:
             break
 
-        if command == "":
+        if not command:
             continue
 
         if command.upper() == "EXIT":
@@ -79,7 +95,7 @@ def main():
         action = parts[0].upper()
 
         if action == "SET":
-            if len(parts) < 3:
+            if len(parts) != 3:
                 print("ERROR")
                 continue
 
@@ -89,13 +105,12 @@ def main():
             print("OK")
 
         elif action == "GET":
-            if len(parts) < 2:
+            if len(parts) != 2:
                 print("ERROR")
                 continue
 
             key = parts[1]
-            value = store.get_value(key)
-            print(value)
+            print(store.get_value(key))
 
         else:
             print("ERROR")
